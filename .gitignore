@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+results/
+.cache/
+result
+result-*
+# The existing dataset is an external input, never a generated project artifact.
+dataset/
