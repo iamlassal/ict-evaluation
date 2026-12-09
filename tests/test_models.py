@@ -233,6 +233,21 @@ class ModelContractTests(unittest.TestCase):
                 self.assertGreaterEqual(result["total_seconds"],
                                         result["preprocessing_seconds"] + result["generation_seconds"])
                 self.assertIsNone(result["peak_gpu_allocated_bytes"])
+                # A new experiment's budget must affect both context checking
+                # and generation without mutating the legacy default.
+                with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}), \
+                     patch(f"evaluation.models.prepare_{name}", return_value=(inputs, "rendered", {"timestamp_text": [], "frame_token_counts": [256]})):
+                    longer, longer_info = load_predictor(name, max_new_tokens=192)
+                    config.text_config.max_position_embeddings = 193
+                    model.generate.reset_mock()
+                    with self.assertRaisesRegex(ValueError, "192 generation tokens"):
+                        longer(self.sample, "question")
+                    model.generate.assert_not_called()
+                    config.text_config.max_position_embeddings = 194
+                    longer(self.sample, "question")
+                    self.assertEqual(model.generate.call_args.kwargs["max_new_tokens"], 192)
+                    self.assertEqual(longer_info["generation"]["max_new_tokens"], 192)
+                    self.assertEqual(GENERATION["max_new_tokens"], 16)
 
     def check_few_shot_contract(self, name, shots, bad_metadata=False):
         # Doubles check our adapter's API contract; real CPU tests separately

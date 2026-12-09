@@ -1,43 +1,14 @@
 """Read-only dataset validation, uniform sampling, and PIL frame loading."""
 
-import json
 import math
 import re
-from collections import Counter
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 from torch.utils.data import Dataset
 
-from evaluation.labels import outcome_label
-
-SPLITS = ("train", "val", "test")
-
-
-def read_splits(root, validation_splits=SPLITS):
-    if (not validation_splits or len(set(validation_splits)) != len(validation_splits)
-            or any(split not in SPLITS for split in validation_splits)):
-        raise ValueError("validation_splits must contain distinct known split names")
-    splits = {}
-    for split in validation_splits:
-        path = Path(root) / "splits" / f"{split}.txt"
-        try:
-            ids = [line.strip() for line in path.read_text().splitlines() if line.strip()]
-        except (OSError, UnicodeError) as exc:
-            raise ValueError(f"Cannot read split file {path}: {exc}") from exc
-        for trial_id in ids:
-            if not re.fullmatch(r"[0-9]+", trial_id):
-                raise ValueError(f"{path}: invalid trial ID {trial_id!r}; expected digits")
-        duplicates = [key for key, count in Counter(ids).items() if count > 1]
-        if duplicates:
-            raise ValueError(f"{path}: duplicate trial IDs: {duplicates}")
-        for other, other_ids in splits.items():
-            overlap = sorted(set(ids) & set(other_ids))
-            if overlap:
-                raise ValueError(f"Split overlap between {other} and {split}: {overlap}")
-        splits[split] = ids
-    return splits
+from evaluation.splits import SPLITS, read_label, read_splits, resolve_splits
 
 
 def uniform_indices(total_frames, num_frames=16):
@@ -58,10 +29,7 @@ def read_trial(root, trial_id, num_frames=16):
     if not path.is_dir():
         raise ValueError(f"Missing trial directory: {path}")
     try:
-        label = json.loads((path / "label.json").read_text())
-        if not isinstance(label, dict):
-            raise ValueError("label.json must contain an object")
-        outcome_label(label.get("task"), label.get("outcome"))
+        label = read_label(root, trial_id)
         metadata = {}
         for line in (path / "video_info.txt").read_text().splitlines():
             if ":" in line:
@@ -100,8 +68,6 @@ def read_trial(root, trial_id, num_frames=16):
         raise ValueError(f"Trial {trial_id}: invalid event frames: {exc}") from exc
 
     participant = label.get("participant_id")
-    if participant is not None and (type(participant) not in (str, int) or str(participant).strip() == ""):
-        raise ValueError(f"Trial {trial_id}: invalid participant_id")
     return {
         "trial_id": trial_id,
         "task": label["task"],
@@ -112,19 +78,20 @@ def read_trial(root, trial_id, num_frames=16):
     }
 
 
-def validate_dataset(root, num_frames=16, split_frame_counts=None, validation_splits=SPLITS):
+def validate_dataset(root, num_frames=16, split_frame_counts=None, validation_splits=SPLITS, *, split_options=None):
     """Validate every referenced trial before evaluation; never repair data."""
     # Validate the configuration even when the split files are empty.
     if num_frames != "all" and (type(num_frames) is not int or num_frames < 1):
         raise ValueError("num_frames must be a positive integer or 'all'")
     root = Path(root)
-    splits = read_splits(root, validation_splits)
+    splits = resolve_splits(root, split_options, validation_splits)
     if not (root / "trials").is_dir():
         raise ValueError(f"Missing trials directory: {root / 'trials'}")
     trials = {}
     participants = {}
     missing_participants = []
-    for split, ids in splits.items():
+    for split in validation_splits:
+        ids = splits[split]
         for trial_id in ids:
             required_frames = (split_frame_counts or {}).get(split, num_frames)
             trial = read_trial(root, trial_id, required_frames)
@@ -150,14 +117,15 @@ class HandoverDataset(Dataset):
     """Validated trial metadata plus on-demand, model-independent PIL images."""
 
     def __init__(self, root="dataset", split="val", num_frames=16, split_frame_counts=None,
-                 *, validation_splits=SPLITS):
+                 *, validation_splits=SPLITS, split_options=None):
         if split not in SPLITS:
             raise ValueError(f"Unknown split {split!r}; choose from {SPLITS}")
         if split not in validation_splits:
             raise ValueError("The selected split must be included in validation_splits")
         self.split = split
         self.num_frames = num_frames
-        self.validation = validate_dataset(root, num_frames, split_frame_counts, validation_splits)
+        self.validation = validate_dataset(root, num_frames, split_frame_counts, validation_splits,
+                                           split_options=split_options)
         self.trials = [self.validation["trials"][trial_id] for trial_id in self.validation["splits"][split]]
         if split_frame_counts is not None:
             for trial in self.trials:

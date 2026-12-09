@@ -1,0 +1,39 @@
+# python -m evaluation.evaluate --config configs/classification/default.toml
+# Same options/validation as the CLI; omitted options retain CLI defaults.
+# Paths are relative to the working directory, not this file.
+dataset = "dataset"
+# qwen3vl | smolvlm2 | internvl3 | majority (training-label baseline)
+model = "smolvlm2"
+# train | val | test; reserve test for final evaluation.
+split = "val"
+# zero-shot | few-shot; few-shot requires shots, and defaults example_frames to 8.
+mode = "zero-shot"
+# shots = 4
+# example_frames = 8
+# minimal | observation-guided | domain-aware
+prompt = "minimal"
+# Positive integer or "all"; Qwen requires at least two source frames.
+frames = 16
+# Positive integer; omit to evaluate the entire split.
+limit = 1
+# auto | cpu | cuda (including ROCm)
+device = "auto"
+# Integer 0..4294967295; generation/demonstration seed, separate from split_seed.
+seed = 42
+# true uses cached checkpoints only; false permits downloads.
+local_files_only = true
+# Checkpoint ref or commit; pin a resolved commit for repeat experiments.
+revision = "main"
+# SmolVLM2 only; omit for the base model.
+# adapter = "results/my-training/epoch-1/adapter"
+# New directory, never overwritten; omit for a timestamped results/ directory.
+# output = "results/my-classification"
+# majority requires zero-shot, minimal, no adapter/checkpoint options, and auto/cpu.
+
+# predefined (default): read dataset/splits/*.txt without changing them.
+# generated: split all trials by direction/outcome, grouping known participant_id.
+split_mode = "predefined"
+# Train/validation/test fractions; nonnegative, sum to 1. Generated mode only.
+split_ratios = [0.7, 0.15, 0.15]
+# Integer 0..4294967295. Use identical ratios/seed across experiment types.
+split_seed = 42

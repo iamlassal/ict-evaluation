@@ -4,11 +4,246 @@ A small evaluation suite for Qwen3-VL, SmolVLM2, and InternVL3: zero-shot classi
 visual few-shot demonstrations, three fixed prompts, uniform frame sampling,
 and multiclass/binary metrics. The dataset is a read-only input.
 
-**Verification status:** Development is local; runtime authority is the separate
-university Coder host with its complete dataset, Python environment, and AMD
-Instinct MI210 GPU. The host verification command below has not been run on
-Coder in this development session. Local checks cannot certify GPU execution.
+## TOML commands and optional generated splits
+
+From the repository root in the existing Python environment:
+
+```bash
+PYTHONPATH=src python -m evaluation.evaluate --config configs/classification/default.toml
+PYTHONPATH=src python -m evaluation.train --config configs/lora/smoke.toml
+PYTHONPATH=src python -m evaluation.reasoning reasoning.toml
+PYTHONPATH=src python -m evaluation.vqa vqa.toml
+PYTHONPATH=src python -m evaluation.vqa temporal.toml
+```
+
+Edit the commented files before running. Classification and LoRA TOML keys use
+the CLI option names with underscores; omitted options keep CLI defaults.
+Explicit CLI values override TOML values. LoRA requires exactly one true action
+(`check_environment`, `smoke_test`, or `train`); change the file's action before
+switching actions. Full training retains the existing fixed methodology and GPU
+restriction. All old CLI commands still work. Paths remain relative to the
+working directory. Reasoning/VQA keep their existing root configuration paths
+for compatibility; VQA/temporal still require reviewed annotations and definitions.
+
+Every experiment accepts the same optional settings:
+
+```toml
+split_mode = "predefined"        # Default: existing splits/*.txt, unchanged.
+split_ratios = [0.7, 0.15, 0.15]  # Train/val/test; used only in generated mode.
+split_seed = 42                  # Independent of generation/training seeds.
+```
+
+Set `split_mode = "generated"` explicitly to split all numeric trial directories
+under `dataset/trials/`, including trials absent from the predefined files.
+Ratios must be finite, nonnegative and sum to one; the seed is an integer from
+0 through 4294967295. Generation reads labels only, stratifies jointly by handover
+direction and outcome, and keeps each known `label.json` `participant_id` wholly
+in one split. Missing participant IDs are treated as individual trials; participant
+isolation cannot be guaranteed for those recordings. IDs are never inferred from
+filenames or source paths.
+
+A seeded greedy assignment balances stratum counts and split sizes, placing
+larger participant groups first. Ratios and stratification are approximate when
+groups are indivisible or strata are rare; a rare class may be absent from a split.
+Each positive-ratio split receives at least one group, or generation fails if
+there are too few groups. Zero-ratio splits are empty. Use identical split settings
+and dataset labels across experiments. Frame counts, limits, model choice,
+few-shot selection and batching do not affect membership.
+
+Each run's `config.json` saves the split settings and exact `splits` trial-ID lists
+(all three in generated mode), independently of the evaluated subset. The TOML
+source is also saved. Generated lists are sorted by trial ID. Nothing writes or
+replaces dataset split files. Predefined training still never opens test data;
+generated splitting deliberately reads the whole cohort's labels to establish
+membership, while training and model selection use train/val recordings only.
+VQA trial IDs and annotation split fields must match the chosen membership;
+annotations are never relabeled automatically.
+
+**Verification status (Stage 10, 2026-12-08):** Existing university Coder
+artifacts confirm real validation inference for all three models and the
+SmolVLM2 adapter, plus verified LoRA training. These artifacts were inspected
+this session; inference, training, and tests were not unnecessarily repeated.
 Historical stage reports below retain their original scope.
+
+On Coder workspace `scarlet-antelope-61`, under `/home/coder/ICT`,
+`results/verification/20261129T200119Z-0cu6dtv6/report.json` records
+`host_verified: true`: 174 tests passed without errors or skips, and nine
+inference configurations completed. The zero-shot checks each used two frames
+from validation trial `000201` (expected `no_grasp`):
+
+| Model | Prediction | Resolved base revision |
+| --- | --- | --- |
+| Qwen3-VL | `success` | `89644892e4d85e24eaac8bacfd4f463576704203` |
+| SmolVLM2 | `drop` | `be92141c8d0ceb98596a923c308ac2bbb4a7c466` |
+| InternVL3 | `success` | `cb57a075cb75a2e6d1b668b128d48bb00ae321d2` |
+| SmolVLM2 epoch-1 adapter | `drop` | `be92141c8d0ceb98596a923c308ac2bbb4a7c466` |
+
+Each check retains its `config.json` and `predictions.csv`, including raw
+responses, positive inference timings, and GPU allocations. This establishes
+execution, not accuracy. The recorded environment used Python 3.12.3,
+PyTorch 2.9.1+rocm6.4, Transformers 4.57.1, and a gfx90a GPU. Host Git revision
+was unavailable, so these results certify the saved run, not an exact local
+source revision.
+
+`checkpoints/smolvlm2_lora_stage9/config.json` records completed training with
+`first_backward_verified`, `frozen_vision_forward_verified`,
+`first_adapter_update_verified`, and `reload_verified` all true.
+`best.json` selects `epoch-1/adapter`; no further training smoke run is needed.
+
+**Dataset provenance:** The researcher confirmed on 2026-12-08 that these are
+temporary recordings from an event camera attached to different models of
+robotic arms. They are not the proposed new humanoid dataset. Exact arm models
+and per-recording platform attribution remain unspecified; the proposal's
+humanoid dataset deliverable is not complete. Participant/session isolation
+also remains unverified. See [PROGRESS.md](PROGRESS.md) for the handover.
+
+## Reasoning-assisted classification (Stage 11)
+
+Edit the commented [reasoning.toml](reasoning.toml), then run one configuration:
+
+```bash
+PYTHONPATH=src python -m evaluation.reasoning
+# Or select a separate TOML file:
+PYTHONPATH=src python -m evaluation.reasoning path/to/experiment.toml
+```
+
+Paths in the TOML are relative to the working directory, or absolute. The
+example uses the cached SmolVLM2 revision, 16 chronological frames, a 192-token
+generation budget, and the first validation trial. When changing models, also
+change `revision` to that model's checkpoint commit (verified commits above).
+Set `adapter` to a compatible saved SmolVLM2 adapter, or leave it empty.
+
+The `reasoning` prompt requests a few chronological observations and a brief
+evidence-based explanation, allowing uncertainty, followed by `OUTCOME: <label>`.
+Only a single, valid, final outcome line is accepted. Missing, conflicting,
+duplicate, or malformed outcome lines count as invalid; raw responses are
+always retained. Both handover directions use their own valid labels.
+
+For matched comparisons, run separate TOMLs with `prompt` set to `reasoning`,
+`minimal` (direct classification), and `observation-guided`, holding the dataset,
+split, limit, frames, resolved revision, adapter, seed, and generation budget
+fixed. Existing prompts and strict single-label normalization are unchanged;
+the old evaluation CLI still defaults to 16 generation tokens. The new budget
+also participates in the context-limit check; inputs are never truncated.
+
+Each invocation creates a new directory below `output` with `predictions.csv`,
+`metrics.json`, and `config.json`. These preserve the TOML, exact prompts,
+resolved model/adapter identity, generation settings, raw answers, source frame
+indices and timestamps, and model input audits. Metrics reuse the existing
+classification scorer, including invalid answers in its denominator. This
+compares classification behavior; it does not score explanation correctness.
+Validation development reads train/validation only, without test-set inference.
+
+The 2026-12-08 Coder smoke comparison completed 12 predictions on validation
+trial `000201` (expected `no_grasp`), using 16 frames and 192 generation tokens:
+
+| Model | Direct | Observation-guided | Reasoning |
+| --- | --- | --- | --- |
+| Qwen3-VL | `success` | `success` | `success` |
+| SmolVLM2 | `success` | `success` | invalid |
+| InternVL3 | `success` | `success` | `success` |
+| SmolVLM2 epoch-1 adapter | `drop` | `drop` | invalid |
+
+Both SmolVLM2 reasoning responses placed `OUTCOME: drop` before their explanation;
+they were preserved and scored invalid, without retries. All four reasoning
+responses contain explanatory text, but its correctness has not been evaluated.
+One trial establishes execution only; all 12 predictions were incorrect.
+The 50 focused tests passed locally and on Coder. Saved metrics, matching
+frame hashes/timestamps and within-model settings, and deployed source hashes
+were checked. Artifacts are copied locally under
+`results/reasoning/stage11-20261208/` (including `comparison.json`), with original
+runs under `/home/coder/ICT/results/reasoning/stage11-20261208/` on Coder.
+The executed source is isolated at `/home/coder/ICT/stage11-20261208/`.
+
+## Manual semantic and temporal annotations (Stage 12)
+
+See [annotations/README.md](annotations/README.md) for the draft JSON fields,
+permitted statuses, illustrative example, and researcher agreement still needed.
+Edit [annotation_templates.toml](annotation_templates.toml), then generate empty
+templates for explicitly selected recordings:
+
+```bash
+PYTHONPATH=src python -m evaluation.annotation_templates annotation_templates.toml
+```
+
+Annotations stay outside the read-only dataset. Each recording gets an editable
+JSON file and a CSV lookup of original frame indices and metadata-derived times.
+No outcome labels or predictions are read; existing annotations are never
+overwritten. Definitions and a human-annotated validation pilot remain pending;
+the Stage 13 runner below requires researcher provenance before evaluation.
+
+## Semantic and temporal VQA (Stage 13)
+
+Edit the commented [vqa.toml](vqa.toml) with the approved definitions reference,
+phase labels, annotation directory and explicit validation trial IDs, then run:
+
+```bash
+PYTHONPATH=src python -m evaluation.vqa vqa.toml
+PYTHONPATH=src:tests python -m unittest test_vqa -v
+```
+
+The default config intentionally stops while definitions are pending. The
+[annotation notes](annotations/README.md#stage-13-reader-contract) describe the
+optional checkpoint fields. Questions run individually through the existing
+predictors. Phase/readiness use only uniformly sampled prefixes through their
+checkpoints, with original indices/times; insufficient frames fail explicitly.
+
+Each run saves configuration/model identity, annotation snapshots, prompts,
+raw responses, expected answers, checkpoint IDs, frame provenance and
+per-question metrics. Accuracy includes all known applicable categorical
+targets; uncertain and invalid model answers count as incorrect. Missing and
+inapplicable targets are counted separately and excluded from accuracy.
+Explanations remain unscored until researchers fill `manual_scores.csv` using
+`explanation_rubric.json` and the saved evidence; no automatic judge is used.
+
+Compare pretrained models and the existing SmolVLM2 classification adapter by
+running separate configurations with identical trials, checkpoints, phase labels,
+frame counts, seeds and generation budgets. No VQA training is added. Tests use
+synthetic annotations and mocked inference; real VQA results remain pending.
+
+## Temporal controls and next actions (Stage 14)
+
+Use [temporal.toml](temporal.toml) with the same VQA runner:
+
+```bash
+PYTHONPATH=src python -m evaluation.vqa temporal.toml
+PYTHONPATH=src:tests python -m unittest test_temporal test_vqa -v
+```
+
+Initially supports SmolVLM2, pretrained or with its classification adapter.
+Run one configuration per condition: `chronological`, `shuffled`, `reversed`,
+`text-only`. Keep all other settings and annotation files fixed. The visual
+conditions share prompts, sampled content/count and presentation timestamps.
+Shuffling is deterministic per seed, trial and prefix endpoint; a random
+permutation may occasionally be identity. Source chronology is checked before
+permuting pixels. Saved source indices/times and their presentation positions
+make the transformation explicit, including processor frame hashes. Presented
+timestamps are fixed slots, not the source times of shuffled/reversed pixels.
+Text-only sends no frames, visual placeholders, source times or annotation hints.
+
+Phase/readiness/action questions use only annotated prefixes, inclusive of the
+checkpoint. No future duration, phase target, safety label, evidence note or
+action target reaches inference. Original-event targets remain unchanged for
+all controls; corrupted sequences are not physically plausible handovers, and
+lower accuracy does not prove genuine temporal reasoning.
+
+Next-action scoring requires a researcher policy reference, agreed action
+vocabulary and per-checkpoint acceptable actions; multiple answers are allowed.
+The policy must cover direction/phase and be applied by researchers to the
+checkpoint, not inferred from outcomes. See the [annotation contract](annotations/README.md).
+Missing policies/checkpoints are skipped and reported; missing targets remain
+unscored. Unsafe release counts require explicit researcher safety annotations;
+unknown safety is reported separately. No robot controller or policy is supplied.
+
+For a bounded real-model execution check with synthetic data and synthetic
+targets only, using the existing cached model/environment:
+
+```bash
+PYTHONPATH=src:tests python tests/smoke_temporal.py results/temporal/new-synthetic-smoke
+```
+
+This saves fixtures and 12 predictions (three questions × four conditions),
+loads one model once, and does not establish real-world accuracy or safety.
 
 ## Verify on the university Coder host
 

@@ -1,0 +1,36 @@
+# qwen3vl | smolvlm2 | internvl3
+model = "smolvlm2"
+# train | val | test; develop on val and reserve test for final evaluation.
+split = "val"
+# reasoning | minimal (direct classification) | observation-guided
+prompt = "reasoning"
+# Empty = pretrained; otherwise a saved SmolVLM2 adapter directory.
+adapter = ""
+# Positive integer (Qwen requires >= 2) or "all"; no automatic reduction.
+frames = 16
+# auto | cpu | cuda; ROCm uses cuda.
+device = "cuda"
+# Positive integer; use the same budget for matched prompt comparisons.
+max_new_tokens = 192
+# Integer 0..4294967295; use the same seed for comparisons.
+seed = 42
+# 0 = entire split; positive integer = first N trials. Start with one.
+limit = 1
+# Dataset directory; paths are relative to the working directory or absolute.
+dataset = "dataset"
+# Parent directory; every invocation creates a new result subdirectory.
+output = "results/reasoning"
+# Checkpoint commit or ref; pin the resolved commit for matched comparisons.
+# This is the verified SmolVLM2 base; change when changing model.
+revision = "be92141c8d0ceb98596a923c308ac2bbb4a7c466"
+# true = cached checkpoint files only; false permits downloads.
+local_files_only = true
+
+# predefined (default) preserves dataset/splits/*.txt; generated uses all trial
+# labels, stratifying direction/outcome and keeping known participant_id together.
+# Use the same settings across classification, LoRA, reasoning and VQA.
+split_mode = "predefined"
+# Train/validation/test ratios: nonnegative, sum to 1; generated mode only.
+split_ratios = [0.7, 0.15, 0.15]
+# Integer 0..4294967295; separate from generation/training seed.
+split_seed = 42

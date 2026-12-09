@@ -1,0 +1,37 @@
+# Stage 13 only. Real evaluation is blocked until researchers supply annotations
+# and a definitions reference. This file does not define real ground truth.
+definitions_version = ""
+# Copy the agreed lowercase phase labels here; empty leaves phase unscored.
+phase_labels = []
+annotations = "annotations/reviewed"
+# Explicit original IDs; validation for development, test only after freezing.
+trial_ids = ["000201"]
+split = "val"
+dataset = "dataset"
+# qwen3vl | smolvlm2 | internvl3; one configuration per invocation.
+model = "smolvlm2"
+# Empty = pretrained; existing classification LoRA is supported for SmolVLM2.
+adapter = ""
+# Keep trials, checkpoints, frames, phase labels, seed and generation budget
+# identical across pretrained/adapter comparisons. No VQA training is performed.
+# Positive integer (>= 2 for Qwen) or "all"; sampled inside each prefix.
+# Short prefixes fail rather than silently reducing this count.
+frames = 16
+# auto | cpu | cuda (ROCm also uses cuda).
+device = "cuda"
+max_new_tokens = 192
+seed = 42
+# Pin the correct checkpoint for each model. This is the Stage 11 SmolVLM2 base.
+revision = "be92141c8d0ceb98596a923c308ac2bbb4a7c466"
+local_files_only = true
+# A new timestamped directory is created for each run; no overwrites.
+output = "results/vqa"
+
+# predefined (default) preserves dataset/splits/*.txt; generated uses all trial
+# labels, stratifying direction/outcome and keeping known participant_id together.
+# Use the same settings across classification, LoRA, reasoning and VQA.
+split_mode = "predefined"
+# Train/validation/test ratios: nonnegative, sum to 1; generated mode only.
+split_ratios = [0.7, 0.15, 0.15]
+# Integer 0..4294967295; separate from generation/training seed.
+split_seed = 42

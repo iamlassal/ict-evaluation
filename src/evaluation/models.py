@@ -137,6 +137,19 @@ def prepare_qwen3vl(processor, sample, prompt):
 
 def prepare_smolvlm2(processor, sample, prompt):
     video, metadata, timing = _video_input(sample)
+    if "presentation_order" in sample:
+        # Validate the original timeline first. Only the visual content moves;
+        # native timestamps describe fixed presentation slots, not source time.
+        order = sample["presentation_order"]
+        if sorted(order) != list(range(len(video))):
+            raise ValueError("presentation_order must permute the selected frames")
+        timing["timeline_basis"] = "presentation slots; see source for original provenance"
+        timing["source"] = video_timeline(sample)
+        timing["presentation_order"] = order
+        timing["presented_source_indices"] = [sample["frame_indices"][i] for i in order]
+        timing["presented_source_timestamps"] = [sample["frame_indices"][i] / sample["fps"] for i in order]
+        timing["frame_sha256"] = [timing["frame_sha256"][i] for i in order]
+        video = video[order]
     rendered = _render(processor, prompt)
     inputs = processor(
         # SmolVLM counts videos per conversation: [batch][video][T,H,W,C].
@@ -162,6 +175,16 @@ def prepare_smolvlm2(processor, sample, prompt):
         f"Frame from {int(t // 60):02d}:{int(t % 60):02d}:" for t in timing["timestamps"]
     ]
     return inputs, rendered, timing
+
+
+def prepare_smolvlm2_text(processor, prompt):
+    """Language-only control: no image/video placeholders or visual metadata."""
+    messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
+    rendered = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    inputs = processor.tokenizer([rendered], return_tensors="pt", add_special_tokens=False,
+                                 truncation=False)
+    return inputs, rendered, {"input_order": "text-only", "timestamp_text": [],
+                              "processed_frames": 0, "video_token_count": 0}
 
 
 def prepare_qwen3vl_few_shot(processor, sample, prompt, demonstrations):
@@ -425,8 +448,12 @@ def load_lora_adapter(model, path):
     model.requires_grad_(False)
 
 
-def load_predictor(name, device="auto", local_files_only=False, revision="main", *, adapter_path=None):
+def load_predictor(name, device="auto", local_files_only=False, revision="main", *, adapter_path=None,
+                   max_new_tokens=16):
     """Return (predict(sample, prompt, demonstrations=()), model_info)."""
+    if type(max_new_tokens) is not int or max_new_tokens < 1:
+        raise ValueError("max_new_tokens must be a positive integer")
+    generation = {**GENERATION, "max_new_tokens": max_new_tokens}
     if name not in MODEL_IDS:
         raise ValueError(f"Unknown model: {name!r}")
     adapter_info = None
@@ -500,7 +527,11 @@ def load_predictor(name, device="auto", local_files_only=False, revision="main",
             except (AttributeError, RuntimeError, NotImplementedError) as exc:
                 memory_error = str(exc)
         started = time.perf_counter()
-        if demonstrations:
+        if sample is None:
+            if name != "smolvlm2" or demonstrations:
+                raise ValueError("Text-only control supports SmolVLM2 without demonstrations")
+            inputs, rendered, timing = prepare_smolvlm2_text(processor, prompt)
+        elif demonstrations:
             inputs, rendered, timing = prepare_few(processor, sample, prompt, demonstrations)
         else:
             inputs, rendered, timing = prepare(processor, sample, prompt)
@@ -513,10 +544,10 @@ def load_predictor(name, device="auto", local_files_only=False, revision="main",
         limits = [getattr(text_config, "max_position_embeddings", None),
                   getattr(processor.tokenizer, "model_max_length", None)]
         limits = [limit for limit in limits if type(limit) is int and 0 < limit < 10**12]
-        if limits and len(input_ids) + GENERATION["max_new_tokens"] > min(limits):
+        if limits and len(input_ids) + generation["max_new_tokens"] > min(limits):
             raise ValueError(
                 f"{name} context limit {min(limits)} tokens exceeded: {len(input_ids)} input "
-                f"+ {GENERATION['max_new_tokens']} generation tokens. Explicitly reduce --frames "
+                f"+ {generation['max_new_tokens']} generation tokens. Explicitly reduce --frames "
                 "or --shots/--example-frames; input truncation is disabled."
             )
         input_text = processor.tokenizer.decode(input_ids, skip_special_tokens=False, clean_up_tokenization_spaces=False)
@@ -526,12 +557,13 @@ def load_predictor(name, device="auto", local_files_only=False, revision="main",
             if position < 0:
                 raise ValueError("Processor prompt is missing the expected chronological video timestamps")
             offset = position + len(timestamp)
-        inputs = inputs.to(device=device, dtype=dtype)
+        # Tokenizer-only BatchEncoding contains integer tensors and accepts no dtype.
+        inputs = inputs.to(device=device) if sample is None else inputs.to(device=device, dtype=dtype)
         if device == "cuda":
             torch.cuda.synchronize()
         prepared = time.perf_counter()
         with torch.inference_mode():
-            generated = model.generate(**inputs, **GENERATION)
+            generated = model.generate(**inputs, **generation)
         if device == "cuda":
             torch.cuda.synchronize()
         generated_at = time.perf_counter()
@@ -568,7 +600,7 @@ def load_predictor(name, device="auto", local_files_only=False, revision="main",
         "architecture": type(model).__name__, "processor": type(processor).__name__,
         "video_processor": type(processor.video_processor).__name__,
         "device": device, "dtype": str(dtype), "attention_implementation": "sdpa",
-        "generation": {**model.generation_config.to_dict(), **GENERATION},
+        "generation": {**model.generation_config.to_dict(), **generation},
         "hardware": {
             "backend": ("rocm" if torch.version.hip else "cuda") if device == "cuda" else "cpu",
             "gpu_name": torch.cuda.get_device_name() if device == "cuda" else None,

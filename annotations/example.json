@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "trial_id": "ILLUSTRATIVE_ONLY",
+  "split": "val",
+  "source": {
+    "frame_directory": "ILLUSTRATIVE_ONLY/events_visualization",
+    "video_info": {"fps_used": "20.0"},
+    "frame_reference": "ILLUSTRATIVE_ONLY.frames.csv",
+    "timestamp_basis": "source_frame_index / fps_used"
+  },
+  "provenance": {
+    "annotator": "Example researcher (fictional)",
+    "annotated_at": null,
+    "definitions_version": null
+  },
+  "events": {
+    "human_approach": {"status": "not_applicable", "frame": null, "timestamp_seconds": null, "notes": "Illustrates an event outside the agreed task scope."},
+    "object_presented": {"status": "occurred", "frame": 47, "timestamp_seconds": 2.35, "notes": "Illustrative source-frame index and time only."},
+    "receiver_grasp": {"status": "unknown", "frame": null, "timestamp_seconds": null, "notes": "Illustrates occlusion preventing a decision."},
+    "giver_release": {"status": "occurred", "frame": null, "timestamp_seconds": null, "notes": "Occurrence is known, timing is uncertain."},
+    "object_drop": {"status": "occurred", "frame": 110, "timestamp_seconds": 5.5, "notes": "Illustrative only."},
+    "transfer_completed": {"status": "absent", "frame": null, "timestamp_seconds": null, "notes": "Illustrates a reviewed event that did not occur."}
+  },
+  "failure_cause": null,
+  "notes": "Format example only, not a recording or ground truth. No referenced frames exist."
+}

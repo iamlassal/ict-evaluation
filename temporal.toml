@@ -1,0 +1,60 @@
+# Stage 14: one condition per invocation. Copy this file and change input_order
+# only for matched controls. Ground truth always describes the ORIGINAL event.
+# Required researcher-approved definitions reference; blank blocks real runs.
+definitions_version = ""
+# Agreed lowercase phase labels; [] skips phase recognition.
+phase_labels = []
+# Directory of reviewed <trial_id>.json sidecars, outside the dataset.
+annotations = "annotations/reviewed"
+# Nonempty list of original digit-string IDs from the selected split.
+trial_ids = ["000201"]
+# val | test; freeze definitions/configurations before test evaluation.
+split = "val"
+# Existing read-only dataset root.
+dataset = "dataset"
+# Stage 14 currently supports smolvlm2 only.
+model = "smolvlm2"
+# Empty = pretrained; otherwise a compatible classification adapter directory.
+adapter = ""
+# chronological | shuffled | reversed | text-only.
+# Visual conditions keep content/count and presentation times fixed. Original
+# source indices/times are saved separately from the permuted presentation.
+input_order = "chronological"
+# Nonempty subset: human_approach, receiver_grasp, giver_release, object_drop,
+# transfer_completed, grasp_before_release, phase, human_ready,
+# failure_explanation (manual scoring), next_action.
+# phase/human_ready/next_action use annotated prefixes only, inclusive endpoint.
+questions = ["grasp_before_release", "phase", "next_action"]
+# Positive integer or "all"; uniform sampling INSIDE each prefix.
+# Insufficient prefixes fail before model load; text-only sends no frames/times.
+frames = 16
+# Researcher policy reference covering directions/phases, or "" to skip actions.
+# Must match provenance.action_policy_version in sidecars containing targets.
+action_policy_version = ""
+# Agreed lowercase action vocabulary; [] skips actions. No policy is supplied
+# here. The runner adds uncertain as an answer; targets may accept it explicitly.
+action_labels = []
+# Action label meaning robot release, or "" if safety monitoring is unavailable.
+# Safety is scored only from explicit checkpoint release_safe true/false/null.
+release_label = ""
+# auto | cpu | cuda (ROCm uses cuda).
+device = "cuda"
+# Positive generation-token limit; identical across matched controls.
+max_new_tokens = 32
+# Integer 0..4294967295; deterministic per-recording/prefix shuffling.
+seed = 42
+# Hugging Face checkpoint revision; use the same pinned commit for comparisons.
+revision = "be92141c8d0ceb98596a923c308ac2bbb4a7c466"
+# true = cached files only; false permits downloads.
+local_files_only = true
+# Parent output directory; each invocation creates a new timestamped run.
+output = "results/temporal"
+
+# predefined (default) preserves dataset/splits/*.txt; generated uses all trial
+# labels, stratifying direction/outcome and keeping known participant_id together.
+# Use the same settings across classification, LoRA, reasoning and VQA.
+split_mode = "predefined"
+# Train/validation/test ratios: nonnegative, sum to 1; generated mode only.
+split_ratios = [0.7, 0.15, 0.15]
+# Integer 0..4294967295; separate from generation/training seed.
+split_seed = 42

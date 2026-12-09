@@ -1,0 +1,30 @@
+# python -m evaluation.train --config configs/lora/smoke.toml
+# Paths are relative to the working directory. Existing CLI options still work.
+# Exactly one action must be true: check_environment | smoke_test | train.
+# check_environment reports package/runtime compatibility without loading data.
+# train runs the existing fixed SmolVLM2 LoRA experiment (up to three epochs).
+check_environment = false
+smoke_test = true
+train = false
+dataset = "dataset"
+# cuda (ROCm) | cpu; CPU is permitted only for a smoke test.
+device = "cuda"
+# Positive integer: maximum smoke optimizer updates; ignored for a full run.
+smoke_steps = 2
+# true uses cached checkpoint files only; false permits downloads.
+local_files_only = true
+# Checkpoint ref or commit; pin the resolved commit for reproducibility.
+revision = "be92141c8d0ceb98596a923c308ac2bbb4a7c466"
+# New directory, never overwritten; omit for a timestamped results/ directory.
+# output = "results/my-lora-smoke"
+# Model, prompts, frames, LoRA parameters and training seed remain the fixed
+# approved methodology in train.SETTINGS; this file exposes existing CLI controls.
+
+# predefined preserves existing membership and never opens test.txt/test labels.
+# generated reads all labels once per split calculation, including future test
+# labels, to stratify; training/selection still use train/val frames only.
+split_mode = "predefined"
+# Train/validation/test ratios, nonnegative and summing to 1; generated only.
+split_ratios = [0.7, 0.15, 0.15]
+# Integer 0..4294967295; independent of the fixed training seed.
+split_seed = 42

@@ -31,13 +31,14 @@ def result_metrics(records):
     return metrics
 
 
-def run_evaluation(dataset, predict, config, output, limit=None, demonstrations=None):
+def run_evaluation(dataset, predict, config, output, limit=None, demonstrations=None, *,
+                   prompt_builder=classification_prompt, response_parser=normalize_response):
     """Append completed predictions and keep metrics/config current on failure."""
     if limit is not None and (type(limit) is not int or limit < 1):
         raise ValueError("limit must be a positive integer")
     baseline = config.get("model") == "majority"
     strategy = None if baseline else config.get("prompt", "minimal")
-    if not baseline and strategy not in PROMPT_STRATEGIES:
+    if not baseline and prompt_builder is classification_prompt and strategy not in PROMPT_STRATEGIES:
         raise ValueError(f"Unknown prompt strategy: {strategy!r}")
     count = min(len(dataset), limit) if limit is not None else len(dataset)
     if not count:
@@ -73,7 +74,7 @@ def run_evaluation(dataset, predict, config, output, limit=None, demonstrations=
             stream.flush()
             for index in range(count):
                 sample = dataset.trials[index] if baseline else dataset[index]
-                prompt = None if baseline else classification_prompt(sample["task"], strategy)
+                prompt = None if baseline else prompt_builder(sample["task"], strategy)
                 # Ground truth is used only after inference, never passed to the VLM.
                 visual_sample = {key: value for key, value in sample.items() if key != "outcome"}
                 try:
@@ -92,7 +93,7 @@ def run_evaluation(dataset, predict, config, output, limit=None, demonstrations=
                         "choose a smaller --frames count or reduce --shots/--example-frames; "
                         "for processor errors, check the pinned processor and saved configuration."
                     ) from exc
-                predicted = normalize_response(result["raw_response"], sample["task"])
+                predicted = response_parser(result["raw_response"], sample["task"])
                 expected = outcome_label(sample["task"], sample["outcome"])
                 record = {
                     "trial_id": sample["trial_id"], "task": sample["task"],
@@ -152,8 +153,10 @@ def frame_count(value):
 
 
 def parser():
+    from evaluation.config import add_config_arguments
     cli = argparse.ArgumentParser(description="Event-camera handover classification",
                                   formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    add_config_arguments(cli)
     cli.add_argument("--model", choices=(*MODEL_IDS, "majority"), default="qwen3vl", help="VLM or training-majority baseline")
     cli.add_argument("--dataset", type=Path, default=Path("dataset"), help="root containing splits/ and trials/")
     cli.add_argument("--split", choices=("train", "val", "test"), default="val", help="target split; reserve test for final evaluation")
@@ -173,8 +176,10 @@ def parser():
 
 
 def main(argv=None):
+    from evaluation.config import parse_config_args
+    from evaluation.splits import split_settings
     cli = parser()
-    args = cli.parse_args(argv)
+    args = parse_config_args(cli, argv)
     baseline = args.model == "majority"
     if args.adapter is not None and args.model != "smolvlm2":
         cli.error("--adapter requires --model smolvlm2")
@@ -206,6 +211,7 @@ def main(argv=None):
     # Validate data before any checkpoint load or download.
     dataset_options = ({"validation_splits": ("train", "val")}
                        if args.adapter is not None and args.split != "test" else {})
+    dataset_options["split_options"] = split_settings(vars(args))
     demonstrations = None
     if args.mode == "few-shot":
         # Validate the requested frame count for each used split. The old
@@ -220,7 +226,7 @@ def main(argv=None):
         targets = [{"trial_id": trial["trial_id"], "task": trial["task"]} for trial in dataset.trials[:args.limit]]
         demonstrations = select_demonstrations(training, targets, args.shots, args.seed)
     elif baseline:
-        dataset = HandoverDataset(args.dataset, args.split, 1)
+        dataset = HandoverDataset(args.dataset, args.split, 1, **dataset_options)
     else:
         dataset = HandoverDataset(args.dataset, args.split, args.frames, **dataset_options)
     if not len(dataset):
@@ -230,7 +236,7 @@ def main(argv=None):
             if len(trial["frame_paths"]) < 2:
                 cli.error(f"Trial {trial['trial_id']}: Qwen3-VL requires at least two source frames for --frames all")
     if baseline:
-        training = HandoverDataset(args.dataset, "train", 1)
+        training = HandoverDataset(args.dataset, "train", 1, **dataset_options)
         majorities = training_majorities(training)
         for trial in dataset.trials[:args.limit]:
             if trial["task"] not in majorities:
@@ -258,6 +264,7 @@ def main(argv=None):
         "model_info": model_info, "generation": GENERATION,
         "trial_ids": [trial["trial_id"] for trial in dataset.trials[:args.limit]],
         "participant_check": dataset.validation["participant_check"],
+        "splits": dataset.validation.get("splits"),
     }
     if args.adapter is not None:
         config["adapter"] = str(args.adapter.resolve())

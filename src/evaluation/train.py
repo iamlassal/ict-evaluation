@@ -222,12 +222,13 @@ def save_adapter(model, path, metadata):
     _write_json(path / "training_metadata.json", metadata)
 
 
-def training_datasets(root):
+def training_datasets(root, split_options=None):
     from evaluation.dataset import HandoverDataset
 
-    # Even test.txt and test labels are not opened. Default evaluator validation
-    # still checks all three splits when final evaluation is explicitly requested.
-    datasets = [HandoverDataset(root, split, 16, validation_splits=("train", "val"))
+    # Predefined mode never opens test.txt or test labels. Generated mode uses
+    # all labels only to establish membership, never held-out frames for training.
+    datasets = [HandoverDataset(root, split, 16, validation_splits=("train", "val"),
+                                split_options=split_options)
                 for split in ("train", "val")]
     if any(not len(dataset) for dataset in datasets):
         raise ValueError("Both train and val must be nonempty")
@@ -296,6 +297,7 @@ def validation_loss(model, processor, dataset, device, context_limit):
 
 
 def run(args):
+    from evaluation.splits import split_settings
     import torch
     from transformers import set_seed
 
@@ -306,7 +308,8 @@ def run(args):
         if not torch.cuda.is_available() or not torch.version.hip or not torch.cuda.is_bf16_supported():
             raise RuntimeError("This experiment requires the working ROCm/BF16 GPU environment")
     set_seed(SETTINGS["seed"])
-    train, val = training_datasets(args.dataset)
+    split_options = split_settings(vars(args))
+    train, val = training_datasets(args.dataset, split_options)
     if args.smoke_test:
         val = smoke_validation(val)
     predict, model_info = load_predictor("smolvlm2", args.device, args.local_files_only, args.revision)
@@ -320,6 +323,8 @@ def run(args):
     output.mkdir(parents=True, exist_ok=False)
     config = {
         **SETTINGS, "dataset": str(args.dataset.resolve()), "model_info": model_info,
+        **split_options, "configuration_file": getattr(args, "config", None),
+        "configuration_toml": getattr(args, "configuration_toml", None),
         "environment": environment, "smoke_test": args.smoke_test,
         "smoke_steps": args.smoke_steps if args.smoke_test else None,
         "splits": train.validation["splits"], "participant_check": train.validation["participant_check"],
@@ -474,7 +479,9 @@ def run(args):
 
 
 def parser():
+    from evaluation.config import add_config_arguments
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    add_config_arguments(cli)
     action = cli.add_mutually_exclusive_group(required=True)
     action.add_argument("--check-environment", action="store_true", help="report package compatibility without loading data")
     action.add_argument("--smoke-test", action="store_true", help="bounded training, validation and adapter reload")
@@ -489,8 +496,9 @@ def parser():
 
 
 def main(argv=None):
+    from evaluation.config import parse_config_args
     cli = parser()
-    args = cli.parse_args(argv)
+    args = parse_config_args(cli, argv)
     if args.check_environment:
         report = environment_report(check_runtime=True)
         print(json.dumps(report, indent=2))
