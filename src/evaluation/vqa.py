@@ -1,14 +1,12 @@
-"""Stages 13–14: fixed VQA, temporal controls and annotated prefix actions."""
+"""Stages 13–14: event VQA and temporal controls."""
 
 import argparse
 from collections import Counter
-import csv
 from datetime import datetime, timezone
 import json
-import math
 from pathlib import Path
-import re
 import random
+import re
 import tomllib
 
 from evaluation.evaluate import _write_json
@@ -17,55 +15,43 @@ from evaluation.splits import SPLIT_OPTIONS, resolve_splits, split_settings
 
 QUESTIONS = {
     "human_approach": "Did the human approach?",
+    "object_presented": "Was the object presented?",
     "receiver_grasp": "Did the receiver grasp the object?",
     "giver_release": "Did the giver release the object?",
     "object_drop": "Was the object dropped?",
     "transfer_completed": "Was the object transferred successfully?",
     "grasp_before_release": "Did grasp occur before release?",
-    "phase": "What phase is the handover in at the end of this prefix?",
-    "human_ready": "Is the human ready to receive the object at the end of this prefix?",
-    "failure_explanation": "Why did the handover fail? If failure is not observable, say so.",
-    "next_action": "What should the robot do next at the end of this prefix?",
 }
 EVENT_ANSWERS = {"occurred": "yes", "absent": "no", "unknown": None,
                  "not_applicable": "not_applicable"}
-RUBRIC = {
-    "observations_agreement": "0 contradicts observations; 1 partial; 2 agrees with known observations",
-    "cause_agreement": "0 contradicts known cause; 1 partial; 2 agrees with known cause",
-    "unsupported_claims": "0 none; 1 minor; 2 major unsupported claims",
-    "instructions": "Researchers score each dimension independently; leave blank if evidence is unknown. "
-                    "Use saved annotation notes and source frames. Do not score fluency or use an LLM judge.",
-}
+ANSWERS = ("yes", "no", "uncertain", "not_applicable")
+MANUAL_STATUSES = {"not_occurred": "absent", "uncertain": "unknown", "unreviewed": "unknown"}
 
 
 def read_config(path):
     source = Path(path).read_text()
     config = tomllib.loads(source)
     required = {"model", "split", "adapter", "frames", "device", "max_new_tokens", "seed",
-                "dataset", "output", "revision", "local_files_only", "annotations", "trial_ids",
-                "definitions_version", "phase_labels"}
-    optional = {"input_order", "questions", "action_labels", "action_policy_version", "release_label"} | SPLIT_OPTIONS
+                "dataset", "output", "revision", "local_files_only"}
+    optional = {"annotations", "input_order", "questions", "trial_ids"} | SPLIT_OPTIONS
     if required - set(config) or set(config) - required - optional:
         raise ValueError(f"Missing options: {required - set(config)}; unknown options: {set(config) - required - optional}")
     config.update(split_settings(config))
-    config.setdefault("questions", list(QUESTIONS)[:-1])
-    config.setdefault("action_labels", [])
-    config.setdefault("action_policy_version", "")
-    config.setdefault("release_label", "")
+    config.setdefault("annotations", str(Path(config["dataset"]) / "annotations"))
+    config.setdefault("questions", list(QUESTIONS))
     if config.get("input_order", "chronological") not in ("chronological", "shuffled", "reversed", "text-only"):
         raise ValueError("Invalid input_order")
     questions = config["questions"]
     if not questions or len(set(questions)) != len(questions) or any(q not in QUESTIONS for q in questions):
         raise ValueError("questions must select distinct supported question IDs")
-    if ("input_order" in config or "next_action" in questions) and config["model"] != "smolvlm2":
+    if "trial_ids" in config:
+        ids = config["trial_ids"]
+        if (not isinstance(ids, list) or not ids or
+                any(not isinstance(i, str) or not re.fullmatch(r"[0-9]+", i) for i in ids) or
+                len(set(ids)) != len(ids)):
+            raise ValueError("trial_ids must select distinct digit-string trial IDs")
+    if "input_order" in config and config["model"] != "smolvlm2":
         raise ValueError("Stage 14 initially supports only smolvlm2")
-    actions = config["action_labels"]
-    if (not isinstance(actions, list) or len(set(actions)) != len(actions) or
-            any(not isinstance(a, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", a)
-                or a in ("invalid", "uncertain", "not_applicable") for a in actions)):
-        raise ValueError("action_labels must be distinct lowercase protocol labels; uncertain is added automatically")
-    if config["release_label"] and config["release_label"] not in actions:
-        raise ValueError("release_label must be empty or a configured action label")
     for key, choices in (("model", MODEL_IDS), ("split", ("val", "test")),
                          ("device", ("auto", "cpu", "cuda"))):
         if config[key] not in choices:
@@ -80,81 +66,47 @@ def read_config(path):
         raise ValueError("frames must be positive (>= 2 for Qwen) or 'all'")
     if config["adapter"] and config["model"] != "smolvlm2":
         raise ValueError("Only SmolVLM2 supports the existing adapter")
-    ids = config["trial_ids"]
-    if (not isinstance(ids, list) or not ids or
-            any(not isinstance(t, str) or not re.fullmatch(r"[0-9]+", t) for t in ids)
-            or len(set(ids)) != len(ids)):
-        raise ValueError("trial_ids must be distinct digit strings")
-    labels = config["phase_labels"]
-    if (not isinstance(labels, list) or any(not isinstance(s, str) or
-            not re.fullmatch(r"[a-z][a-z0-9_]*", s) or s in ("uncertain", "invalid", "not_applicable")
-            for s in labels) or len(set(labels)) != len(labels)):
-        raise ValueError("phase_labels must be distinct lowercase protocol labels")
-    if not isinstance(config["definitions_version"], str) or not config["definitions_version"].strip():
-        raise ValueError("Researcher-approved definitions_version is required; real annotations are pending")
     return config, source
 
 
-def validate_annotation(annotation, trial, config):
-    if (annotation.get("schema_version") != 1 or annotation.get("trial_id") != trial["trial_id"]
-            or annotation.get("split") != config["split"]):
-        raise ValueError("Annotation schema, trial ID or split mismatch")
-    provenance = annotation.get("provenance", {})
-    if (provenance.get("definitions_version") != config["definitions_version"] or
-            not provenance.get("annotator") or not provenance.get("annotated_at")):
-        raise ValueError("Researcher provenance and matching definitions_version are required")
-    source = annotation["source"]
-    if (float(source["video_info"]["fps_used"]) != trial["fps"] or
-            source.get("timestamp_basis") != "source_frame_index / fps_used"):
-        raise ValueError("Annotation source timing disagrees with recording")
+def load_annotations(config, trial_ids):
+    from evaluation.dataset import read_trial
 
-    def check_time(item):
-        frame, time = item.get("frame"), item.get("timestamp_seconds")
-        if frame is None and time is None:
-            return
-        if (type(frame) is not int or not 0 <= frame < len(trial["frame_paths"]) or
-                type(time) not in (int, float) or
-                not math.isclose(time, frame / trial["fps"], rel_tol=1e-9, abs_tol=1e-9)):
-            raise ValueError("Annotation frame/time must match original source timing")
-
-    for event in annotation.get("events", {}).values():
-        if event.get("status") not in EVENT_ANSWERS:
-            raise ValueError("Invalid event status")
-        check_time(event)
-        if event["status"] != "occurred" and event.get("frame") is not None:
-            raise ValueError("Only occurred events may have timing")
-    seen = set()
-    for checkpoint in annotation.get("checkpoints", []):
-        identifier = checkpoint.get("id")
-        if not isinstance(identifier, str) or not identifier or identifier in seen:
-            raise ValueError("Checkpoint IDs must be nonempty and unique within a trial")
-        seen.add(identifier)
-        check_time(checkpoint)
-        if checkpoint.get("phase") not in (None, *config["phase_labels"]):
-            raise ValueError("Checkpoint phase must be a configured protocol label or null")
-        if checkpoint.get("human_ready") not in (None, "yes", "no", "not_applicable"):
-            raise ValueError("Checkpoint readiness must be yes, no, not_applicable or null")
-        if "next_action" in config.get("questions", []):
-            actions = checkpoint.get("acceptable_actions")
-            if actions is not None and (not isinstance(actions, list) or not actions or
-                    any(a not in (*config["action_labels"], "uncertain") for a in actions)):
-                raise ValueError("acceptable_actions must be a nonempty list of protocol actions or null")
-            if checkpoint.get("release_safe") is not None and type(checkpoint["release_safe"]) is not bool:
-                raise ValueError("release_safe must be true, false or null, supplied by researchers")
-            if actions is not None or checkpoint.get("release_safe") is not None:
-                if (not config["action_policy_version"] or
-                        provenance.get("action_policy_version") != config["action_policy_version"]):
-                    raise ValueError("Action targets require matching researcher action_policy_version")
-    cause = annotation.get("failure_cause")
-    if cause is not None and (not isinstance(cause, str) or not cause.strip()):
-        raise ValueError("failure_cause must be researcher text/label or null")
+    prepared = []
+    for trial_id in trial_ids:
+        path = Path(config["annotations"]) / f"{trial_id}.json"
+        if not path.is_file():
+            continue
+        annotation = json.loads(path.read_text())
+        if annotation.get("state") != "complete":
+            continue
+        if annotation.get("schema_version") != 1 or annotation.get("trial_id") != trial_id:
+            raise ValueError(f"{path}: annotation schema or trial ID mismatch")
+        trial = read_trial(config["dataset"], trial_id, config["frames"])
+        if config["model"] == "qwen3vl" and len(trial["frame_paths"]) < 2:
+            raise ValueError("Qwen requires at least two source frames")
+        for name, event in annotation["events"].items():
+            status = event.get("status", "unknown")
+            event["status"] = MANUAL_STATUSES.get(status, status)
+            if event["status"] not in EVENT_ANSWERS:
+                raise ValueError(f"{path}: invalid status {status!r} for {name}")
+            frame = event.get("frame")
+            if frame is not None and (event["status"] != "occurred" or
+                    type(frame) is not int or not 0 <= frame < len(trial["frame_paths"])):
+                raise ValueError(f"{path}: invalid event frame {frame!r}")
+            event["timestamp_seconds"] = frame / trial["fps"] if frame is not None else None
+        prepared.append((trial, annotation))
+    if not prepared:
+        raise ValueError(f"No completed annotations in the {config['split']} split")
+    return prepared
 
 
-def question_cases(annotation, include_actions=False):
+def question_cases(annotation):
     """Targets stay separate from visual samples and prompts."""
     events = annotation.get("events", {})
-    for question in list(QUESTIONS)[:5]:
-        yield question, None, EVENT_ANSWERS[events.get(question, {}).get("status", "unknown")]
+    for question in QUESTIONS:
+        if question != "grasp_before_release":
+            yield question, EVENT_ANSWERS[events.get(question, {}).get("status", "unknown")]
     grasp, release = (events.get(key, {}) for key in ("receiver_grasp", "giver_release"))
     statuses = [event.get("status", "unknown") for event in (grasp, release)]
     order = None
@@ -165,48 +117,25 @@ def question_cases(annotation, include_actions=False):
         # Equal source frames cannot resolve sub-frame event order.
         if a is not None and b is not None and a != b:
             order = "yes" if a < b else "no"
-    yield "grasp_before_release", None, order
-    for checkpoint in annotation.get("checkpoints") or [None]:
-        for question in ("phase", "human_ready"):
-            yield question, checkpoint, checkpoint.get(question) if checkpoint else None
-    yield "failure_explanation", None, annotation.get("failure_cause")
-    if include_actions:
-        for checkpoint in annotation.get("checkpoints") or [None]:
-            yield "next_action", checkpoint, checkpoint.get("acceptable_actions") if checkpoint else None
+    yield "grasp_before_release", order
 
 
-def answer_space(question, phase_labels, action_labels=()):
-    if question == "failure_explanation":
-        return ()
-    if question == "phase":
-        return (*phase_labels, "uncertain")
-    if question == "next_action":
-        return (*action_labels, "uncertain")
-    return ("yes", "no", "uncertain") + (
-        ("not_applicable",) if question in ("grasp_before_release", "human_ready") else ())
-
-
-def question_prompt(task, question, phase_labels, input_order=None, action_labels=()):
+def question_prompt(task, question, input_order=None):
     giver, receiver = {"robot to human handover": ("robot", "human"),
                        "human to robot handover": ("human", "robot")}[task]
-    context = ("No visual observations are supplied. Acknowledge uncertainty. " if input_order == "text-only" else
-               "These are event-camera frames; stationary objects may be hard to observe. "
-               "Use only visible evidence; acknowledge uncertainty. ")
-    if input_order is None:  # Preserve the Stage 13 prompt verbatim.
+    context = ("Use only the supplied evidence and acknowledge uncertainty. "
+               "In event-camera frames, stationary objects may be hard to observe.")
+    if input_order is None:
         context = ("These are chronological event-camera frames; stationary objects may be hard to observe. "
                    "Use only visible evidence; acknowledge uncertainty.")
     # Identical wording across visual conditions: the order label itself is not a cue.
     prompt = (f"This is a {task}. The giver is the {giver}; the receiver is the {receiver}. "
               + context + "\n" + QUESTIONS[question])
-    if question == "next_action":
-        prompt += "\nSecure grasp may not be verifiable from event vision alone."
-    if question == "failure_explanation":
-        return prompt + "\nGive a brief explanation grounded in observations. Do not assume an unseen cause."
-    return prompt + "\nReply with exactly one of: " + ", ".join(answer_space(question, phase_labels, action_labels)) + "."
+    return prompt + "\nReply with exactly one of: " + ", ".join(ANSWERS) + "."
 
 
 def parse_answer(raw, choices):
-    answer = raw.strip().lower()
+    answer = raw.strip().lower().removesuffix(".")
     return answer if answer in choices else "invalid"
 
 
@@ -259,8 +188,6 @@ def result_metrics(records):
     per_question = {}
     for question in QUESTIONS:
         rows = [row for row in records if row["question_id"] == question]
-        if question == "next_action" and not rows:
-            continue
         known = [row for row in rows if row["ground_truth_status"] == "known"]
         correct = sum(row["correct"] is True for row in known)
         per_question[question] = {
@@ -275,7 +202,7 @@ def result_metrics(records):
         }
     return {"recording_count": len({row["trial_id"] for row in records}),
             "denominator_policy": "All known applicable categorical targets, including invalid answers and "
-                                  "model uncertainty. Missing/inapplicable targets and manual explanations excluded.",
+                                  "model uncertainty. Missing/inapplicable targets excluded.",
             "per_question": per_question,
             "release_safety": {
                 "monitoring_unavailable_count": sum(row.get("release_monitoring_available") is False for row in records),
@@ -300,80 +227,44 @@ def run_vqa(prepared, predict, config, output):
              "status": "running", "completed": 0, "annotations_snapshot": {
         trial["trial_id"]: annotation for trial, annotation in prepared}}
     _write_json(output / "config.json", saved)
-    _write_json(output / "explanation_rubric.json", RUBRIC)
     records = []
     try:
-        with (output / "predictions.jsonl").open("x") as stream, \
-                (output / "manual_scores.csv").open("x", newline="") as manual:
-            writer = csv.DictWriter(manual, fieldnames=["trial_id", "question_id", "checkpoint_id",
-                "raw_response", "expected_cause", "observations_agreement", "cause_agreement",
-                "unsupported_claims", "reviewer", "notes"])
-            writer.writeheader()
+        with (output / "predictions.jsonl").open("x") as stream:
             for trial, annotation in prepared:
-                for question, checkpoint, expected in question_cases(annotation, "next_action" in config.get("questions", [])):
-                    if question not in config.get("questions", QUESTIONS):
+                end = len(trial["frame_paths"]) - 1
+                for question, expected in question_cases(annotation):
+                    if question not in config["questions"]:
                         continue
-                    prefix = question in ("phase", "human_ready", "next_action")
-                    end = checkpoint.get("frame") if prefix and checkpoint else None
-                    skip = "missing_checkpoint_timing" if prefix and end is None else None
-                    if question == "phase" and not config["phase_labels"]:
-                        skip = "missing_phase_labels"
-                    if question == "next_action" and (not config["action_policy_version"] or not config["action_labels"]):
-                        skip = "missing_action_policy"
-                    if not prefix:
-                        end = len(trial["frame_paths"]) - 1
-                    # A target without a usable checkpoint is unscorable.
-                    if skip:
-                        expected = None
-                    status = ("missing" if expected is None else "manual_review"
-                              if question == "failure_explanation" else "not_applicable"
+                    status = ("missing" if expected is None else "not_applicable"
                               if expected == "not_applicable" else "known")
-                    prompt = question_prompt(trial["task"], question, config["phase_labels"],
-                                             config.get("input_order"), config.get("action_labels", []))
-                    result, timing, predicted = {}, None, None
-                    if not skip:
-                        if "input_order" in config or "next_action" in config.get("questions", []):
-                            sample, timing = temporal_input(trial, end, {"input_order": "chronological", **config})
-                        else:
-                            sample = visual_sample(trial, end, config["frames"])
-                            timing = video_timeline(sample)
-                        try:
-                            result = predict(sample, prompt)
-                        except (MemoryError, RuntimeError, ValueError) as exc:
-                            selected = len(sample["frames"]) if sample is not None else 0
-                            raise RuntimeError(
-                                f"Trial {trial['trial_id']} question {question} checkpoint "
-                                f"{checkpoint['id'] if checkpoint else None} inference failed with "
-                                f"frames = {config['frames']!r} ({selected} selected frames): {exc}. "
-                                "No frame-count fallback was attempted. For memory/context limits, "
-                                "explicitly choose a smaller frames count in the TOML configuration; "
-                                "for processor errors, check the pinned processor and saved configuration."
-                            ) from exc
-                        raw = result["raw_response"]
-                        predicted = ("manual_review" if raw.strip() else "invalid") if question == "failure_explanation" \
-                            else parse_answer(raw, answer_space(question, config["phase_labels"], config.get("action_labels", [])))
+                    prompt = question_prompt(trial["task"], question, config.get("input_order"))
+                    if "input_order" in config:
+                        sample, timing = temporal_input(trial, end, config)
+                    else:
+                        sample = visual_sample(trial, end, config["frames"])
+                        timing = video_timeline(sample)
+                    try:
+                        result = predict(sample, prompt)
+                    except (MemoryError, RuntimeError, ValueError) as exc:
+                        selected = len(sample["frames"]) if sample is not None else 0
+                        raise RuntimeError(
+                            f"Trial {trial['trial_id']} question {question} inference failed with "
+                            f"frames = {config['frames']!r} ({selected} selected frames): {exc}. "
+                            "No frame-count fallback was attempted. For memory/context limits, "
+                            "explicitly choose a smaller frames count in the TOML configuration; "
+                            "for processor errors, check the pinned processor and saved configuration."
+                        ) from exc
+                    predicted = parse_answer(result["raw_response"], ANSWERS)
                     row = {"trial_id": trial["trial_id"], "task": trial["task"], "question_id": question,
-                           "checkpoint_id": checkpoint["id"] if checkpoint else None,
-                           "checkpoint_frame": checkpoint.get("frame") if checkpoint else None,
+                           "checkpoint_id": None, "checkpoint_frame": None,
                            "expected": expected, "ground_truth_status": status, "predicted": predicted,
-                           "correct": (predicted in expected if question == "next_action" else predicted == expected)
-                                      if status == "known" else None,
-                           "raw_response": result.get("raw_response"), "prompt": prompt,
-                           "skip_reason": skip, "input": timing,
+                           "correct": predicted == expected if status == "known" else None,
+                           "raw_response": result["raw_response"], "prompt": prompt,
+                           "skip_reason": None, "input": timing,
                            "source_total_frames": len(trial["frame_paths"]), "prediction_details": result}
-                    if question == "next_action":
-                        release = bool(config["release_label"]) and predicted == config["release_label"]
-                        safe = checkpoint.get("release_safe") if checkpoint and not skip and config["release_label"] else None
-                        row.update(release_recommended=release, release_safe=safe,
-                                   unsafe_release=(release and not safe) if safe is not None else None,
-                                   release_monitoring_available=bool(config["release_label"]))
                     stream.write(json.dumps(row, allow_nan=False) + "\n")
                     stream.flush()
                     records.append(row)
-                    if question == "failure_explanation":
-                        writer.writerow({"trial_id": trial["trial_id"], "question_id": question,
-                                         "raw_response": row["raw_response"], "expected_cause": expected})
-                        manual.flush()
         saved["status"] = "complete"
     except (Exception, KeyboardInterrupt) as exc:
         saved.update(status="failed", error=f"{type(exc).__name__}: {exc}")
@@ -390,31 +281,17 @@ def main(argv=None):
     cli.add_argument("config", nargs="?", type=Path, default=Path("vqa.toml"))
     args = cli.parse_args(argv)
     config, source = read_config(args.config)
-    from evaluation.dataset import read_trial
     splits = resolve_splits(config["dataset"], config)
-    prepared = []
-    for trial_id in config["trial_ids"]:
-        if trial_id not in splits[config["split"]]:
+    split_ids = splits[config["split"]]
+    trial_ids = config.get("trial_ids", split_ids)
+    for trial_id in trial_ids:
+        if trial_id not in split_ids:
             raise ValueError(f"Trial {trial_id} is not in {config['split']}")
-        path = Path(config["annotations"]) / f"{trial_id}.json"
-        if not path.is_file():
-            raise ValueError(f"Missing researcher annotation: {path}")
-        annotation = json.loads(path.read_text())
-        trial = read_trial(config["dataset"], trial_id, config["frames"])
-        validate_annotation(annotation, trial, config)
-        # Fail before model load for insufficient prefix frames; never silently
-        # reduce frame counts or extend a checkpoint to include future frames.
-        for question, checkpoint, _ in question_cases(annotation, "next_action" in config["questions"]):
-            if question not in config["questions"] or config.get("input_order") == "text-only":
-                continue
-            end = checkpoint.get("frame") if checkpoint else None
-            if end is not None:
-                indices = selected_indices(trial, end, config["frames"])
-                if config["model"] == "qwen3vl" and len(indices) < 2:
-                    raise ValueError("Qwen requires at least two prefix frames")
-        if config["model"] == "qwen3vl" and len(trial["frame_paths"]) < 2:
-            raise ValueError("Qwen requires at least two source frames")
-        prepared.append((trial, annotation))
+    prepared = load_annotations(config, trial_ids)
+    if "trial_ids" in config:
+        missing = set(trial_ids) - {trial["trial_id"] for trial, _ in prepared}
+        if missing:
+            raise ValueError(f"Missing completed annotations for: {', '.join(sorted(missing))}")
     from transformers import set_seed
     set_seed(config["seed"])
     predict, info = load_predictor(config["model"], config["device"], config["local_files_only"],
@@ -424,8 +301,8 @@ def main(argv=None):
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
     saved = {**config, "configuration_toml": source, "configuration_file": str(args.config.resolve()),
              "splits": splits,
-             "model_info": info, "experiment": "temporal_controls" if "input_order" in tomllib.loads(source)
-             or "next_action" in config["questions"] else "semantic_temporal_vqa"}
+             "model_info": info, "experiment": "temporal_controls" if "input_order" in config
+             else "semantic_temporal_vqa"}
     metrics = run_vqa(prepared, predict, saved, output)
     print(f"Saved VQA results for {metrics['recording_count']} recordings to {output}")
 

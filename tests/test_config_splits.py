@@ -167,13 +167,10 @@ class SplitTests(unittest.TestCase):
                     source = source.replace(f'output = "results/{name}"', f'output = {json.dumps(str(output / name))}')
                     if name != "reasoning":
                         trial_id = expected["val"][0]
-                        annotation = {"schema_version": 1, "trial_id": trial_id, "split": "val",
-                            "provenance": {"definitions_version": "synthetic", "annotator": "test", "annotated_at": "test"},
-                            "source": {"video_info": {"fps_used": "20.0"}, "timestamp_basis": "source_frame_index / fps_used"}}
+                        annotation = {"schema_version": 1, "trial_id": trial_id, "state": "complete", "events": {}}
                         (output / f"{trial_id}.json").write_text(json.dumps(annotation))
-                        source = source.replace('definitions_version = ""', 'definitions_version = "synthetic"')
-                        source = source.replace('trial_ids = ["000201"]', f'trial_ids = ["{trial_id}"]')
-                        source = source.replace('annotations = "annotations/reviewed"', f'annotations = {json.dumps(str(output))}')
+                        source += f'\ntrial_ids = ["{trial_id}"]\n'
+                        source = source.replace('annotations = "dataset/annotations"', f'annotations = {json.dumps(str(output))}')
                     config_path.write_text(source)
                     module = "reasoning" if name == "reasoning" else "vqa"
                     with patch(f"evaluation.{module}.load_predictor", return_value=(predict, {"generation": {}})):

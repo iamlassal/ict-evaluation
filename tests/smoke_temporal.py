@@ -12,9 +12,8 @@ import sys
 
 from transformers import set_seed
 
-from evaluation.dataset import read_trial
 from evaluation.models import load_predictor
-from evaluation.vqa import read_config, run_vqa, validate_annotation
+from evaluation.vqa import load_annotations, read_config, run_vqa
 from test_temporal import TemporalTests
 
 
@@ -34,16 +33,14 @@ def main():
                                        max_new_tokens=base["max_new_tokens"])
         for order in sys.argv[2:] or ("chronological", "shuffled", "reversed", "text-only"):
             values = {**base, "input_order": order}
-            source = "# SYNTHETIC SOFTWARE SMOKE ONLY. Labels/policy have no scientific meaning.\n"
+            source = "# SYNTHETIC SOFTWARE SMOKE ONLY. Labels have no scientific meaning.\n"
             source += "\n".join(f"{key} = {json.dumps(value)}" for key, value in values.items()) + "\n"
             path = output / f"{order}.toml"
             path.write_text(source)
             config, _ = read_config(path)
-            trial = read_trial(config["dataset"], "000001", config["frames"])
-            annotation = json.loads((Path(config["annotations"]) / "000001.json").read_text())
-            validate_annotation(annotation, trial, config)
+            prepared = load_annotations(config, config["trial_ids"])
             set_seed(config["seed"])
-            run_vqa([(trial, annotation)], predict,
+            run_vqa(prepared, predict,
                     {**config, "configuration_toml": source, "model_info": info,
                      "experiment": "temporal_controls", "synthetic_smoke_only": True}, output / order)
             print(f"Completed synthetic real-model smoke: {order}", flush=True)

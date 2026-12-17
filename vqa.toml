@@ -1,21 +1,13 @@
-# Stage 13 only. Real evaluation is blocked until researchers supply annotations
-# and a definitions reference. This file does not define real ground truth.
-definitions_version = ""
-# Copy the agreed lowercase phase labels here; empty leaves phase unscored.
-phase_labels = []
-annotations = "annotations/reviewed"
-# Explicit original IDs; validation for development, test only after freezing.
-trial_ids = ["000201"]
+# Evaluate completed annotations from the selected split.
+annotations = "dataset/annotations"
+# All six event occurrence questions and grasp-before-release run by default.
 split = "val"
 dataset = "dataset"
 # qwen3vl | smolvlm2 | internvl3; one configuration per invocation.
 model = "smolvlm2"
 # Empty = pretrained; existing classification LoRA is supported for SmolVLM2.
 adapter = ""
-# Keep trials, checkpoints, frames, phase labels, seed and generation budget
-# identical across pretrained/adapter comparisons. No VQA training is performed.
-# Positive integer (>= 2 for Qwen) or "all"; sampled inside each prefix.
-# Short prefixes fail rather than silently reducing this count.
+# Positive integer (>= 2 for Qwen) or "all"; sample the full recording.
 frames = 16
 # auto | cpu | cuda (ROCm also uses cuda).
 device = "cuda"
